@@ -112,7 +112,7 @@ milkyway3 : Full Milky Way simulation, includes all stars. Includes 451,264 star
 Metal : Use Metal which in M series chip to compute
 CUDA : Use NVIDIA GPU which supported CUDA to compute
 ```
-* `autodt` : Enable/Disable time changing method
+* `autodt` : Enable/Disable auto time management.
 * `perform [Value]` :
 ```bash
 [Value](default: 1)
