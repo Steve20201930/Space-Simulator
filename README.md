@@ -101,6 +101,11 @@ milkyway3 : Full Milky Way simulation, includes all stars. Includes 451,264 star
 * `background` : Turn on or off background texture rendering（Available for RTX mode ONLY).
 * `follow [Name]` : Set the camera in a frame of reference of a certain planet.
 * `unfollow` : Disable follow function.
+* `gle` : Enable / Disable Gravity Lens Effect.
+* `gle maxcount [Value]` : Change the max amounts of the lens affected by different planets.(Default =10).
+* `gle ang [Value]` : Change the max angular the lens can be refracted.(Default = 1e-4).
+* `collision` : Enable / Disable reality collision.
+* `collision [Value]` : Change the coefficients of collision, from 0.0(elastic collision) to 1.0(non-elastic collision)(Default = 0.5).
 * `in/out [Method]` : Use different method to compute, default in CPU.(Enable/Disable)
 ```bash
 [Method]
@@ -213,10 +218,15 @@ milkyway3 : 完全模拟银河系，包含所有恒星与行星。包含 451,264
 * `rotation` : 开启星球自转计算
 * `rotation [Name] [Value]` : 改变特定星球自转角速度(默认 w = 2PI/86400（秒）).
 * * `rotationT [Name] [Value]` : 改变特定星球自转周期（默认 T=24小时）
-* `inclination [Name] [Value]` : 改变特定星球的倾斜角。
-* `background` : 关闭或打开并加载背景贴图渲染（仅在RTX模式下启用）。
-* `follow [Name]` : 将相机绑定特定星球并限制其在该星球参考系内运动。
-* `unfollow` : 停止follow模式。
+* `inclination [Name] [Value]` : 改变特定星球的倾斜角
+* `background` : 关闭或打开并加载背景贴图渲染（仅在RTX模式下启用）
+* `follow [Name]` : 将相机绑定特定星球并限制其在该星球参考系内运动
+* `unfollow` : 停止follow模式
+* `gle` : 开启或关闭引力透镜
+* `gle maxcount [Value]` : 改变最高引力对光线的影响次数(默认 =10).
+* `gle ang [Value]` : 改变最大引力对光线折射角度(默认 = 1e-4).
+* `collision` : 开启或关闭真实碰撞
+* `collision [Value]` : 改变碰撞系数，从0.0（弹性碰撞）到1.0（完全非弹性碰撞）(默认 = 0.5).
 * `in/out [method]` : 使用不同方法计算,默认在CPU计算(开启/关闭)
 ```bash
 [method]
