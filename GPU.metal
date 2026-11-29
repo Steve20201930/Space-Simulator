@@ -7,6 +7,27 @@
 
 #include <metal_stdlib>
 using namespace metal;
+
+float VectorCollision(const float m1, const float m2, const float v1, const float v2, const float k){
+    return (m1 * v1 + m2 * v2 - k * m2 * (v1 - v2)) / (m1 + m2);
+}
+static struct RTXV{
+    float x, y, z;
+};
+static float VectorLength(RTXV A){
+    return fast::sqrt(A.x * A.x + A.y * A.y + A.z * A.z);
+}
+static RTXV VectorUnit(RTXV A){
+    float abs = VectorLength(A);
+    RTXV Result = {
+        A.x / abs, A.y / abs, A.z / abs
+    };
+    return Result;
+}
+static float VectorDotMul(RTXV A, RTXV B){
+    return A.x * B.x + A.y * B.y + A.z * B.z;
+}
+
 kernel void comp(device const float* newx[[buffer(0)]],
                  device const float* newy[[buffer(1)]],
                  device const float* newz[[buffer(2)]],
@@ -22,19 +43,29 @@ kernel void comp(device const float* newx[[buffer(0)]],
                  constant long& N[[buffer(12)]],
                  device const float* G[[buffer(13)]],
                  device const bool* SpaceShipMode[[buffer(14)]],
+                 device const bool *Collision[[buffer(15)]],
+                 device const float *Collisionk[[buffer(16)]],
+                 device const float *oldvx[[buffer(17)]],
+                 device const float *oldvy[[buffer(18)]],
+                 device const float *oldvz[[buffer(19)]],
+                 device float* dp[[buffer(20)]],
                  uint id [[thread_position_in_grid]]
                  ){
     
     float newax=0;
     float neway=0;
     float newaz=0;
+    vx[id] = oldvx[id];
+    vy[id] = oldvy[id];
+    vz[id] = oldvz[id];
+    
+    float dpx = 0, dpy = 0, dpz = 0;
     for(long i=0;i<N;i++){
         if(i==id)continue;
         float dx=newx[i]-newx[id];
         float dy=newy[i]-newy[id];
         float dz=newz[i]-newz[id];
-//        float r=sqrt(dx*dx+dy*dy+dz*dz+1e-9f);
-//        float F=*G*mass[id]*mass[i]/(r*r);
+        
         float r2 = dx*dx + dy*dy + dz*dz + 1e-9f;
         float r = rsqrt(r2);
         float r_inv3 = r*r*r;
@@ -43,6 +74,31 @@ kernel void comp(device const float* newx[[buffer(0)]],
         newax+=dx*cF;
         neway+=dy*cF;
         newaz+=dz*cF;
+        
+        if(*Collision){
+            float R = radius[i] + radius[id];
+            float dist = sqrt(dx*dx + dy*dy + dz*dz);
+            if(dist <= R && dist > 0.0f){
+                RTXV vec = {dx, dy, dz};
+                vec = VectorUnit(vec);
+                
+                float v1 = VectorDotMul({oldvx[id], oldvy[id], oldvz[id]}, vec);
+                float v2 = VectorDotMul({oldvx[i], oldvy[i], oldvz[i]}, vec);
+                
+                if(v1 > v2){
+                    float dv = VectorCollision(mass[id], mass[i], v1, v2, *Collisionk) - v1;
+                    
+                    vx[id] += dv * vec.x;
+                    vy[id] += dv * vec.y;
+                    vz[id] += dv * vec.z;
+                }
+                
+                float D = (R - dist) * mass[i] / (mass[id] + mass[i]);
+                dp[id*3]   = dpx;
+                dp[id*3+1] = dpy;
+                dp[id*3+2] = dpz;
+            }
+        }
     }
     vx[id]+=0.5*(ax[id]+newax)*dt;
     vy[id]+=0.5*(ay[id]+neway)*dt;
