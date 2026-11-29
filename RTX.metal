@@ -23,6 +23,9 @@ struct projection{
     float w_velocity = 2 * 3.1415926 / 86400;
     float rotation = 0;
     float inclination = 0;
+    
+    float GLERadius;
+    float GLEFactorK;
 };
 struct camera{
     float x,y,z;
@@ -85,9 +88,34 @@ RTXV RTXVectorCalcM(RTXV v, RTXV O, RTXV P, float radius, float VLength){
         return {0,0,0,false};
     }
     
-    RTXV OM = VectorMul(vUnit, OE - fast::sqrt(delta));
+    float t = OE - fast::sqrt(delta);
+    if(t <= 0) t = OE + fast::sqrt(delta);
+    if(t <= 0) return {0,0,0,false};
+    
+    RTXV OM = VectorMul(vUnit, t);
     M = VectorPlus(OM, O);
-    M.OM = OE - fast::sqrt(delta);
+    M.OM = t;
+    return M;
+}
+RTXV RTXGLEVectorCalcM(RTXV v, RTXV O, RTXV P, float radius, float VLength){
+    /*
+     Formula:
+     OE = OP * v / |v|
+     OM = v/|v| * (OE - sqrt(r^2 - (OP^2 - OE^2)))
+     */
+    RTXV M;
+    RTXV vUnit = VectorUnit(v);
+    RTXV OP = {P.x-O.x, P.y-O.y, P.z-O.z};
+    float OE = VectorDotMul(OP, vUnit);
+    RTXV EP = VectorPlus(OP, VectorMul(vUnit, -OE));
+    float delta = radius * radius - VectorDotMul(EP, EP);
+    if(delta < 0 || OE <= 0){
+        return {0,0,0,false};
+    }
+    
+    RTXV OM = VectorMul(vUnit, OE);
+    M = VectorPlus(OM, O);
+    M.OM = OE;
     return M;
 }
 RTXV RTXAngularCalcM(RTXV v, RTXV O, RTXV P, float radius, float VLength){
@@ -161,11 +189,24 @@ bool RTXBVHRayAABB(device const metalBVHNode &nextBVH, thread const RTXV &vector
     
     return intersect;
 }
-void RTXBVHRayForIntersect(device const projection *parti, device const metalBVHNode &rBVH, const RTXV vector, thread const RTXV &camera, device const metalBVHNode *BVHCollector, const int BVHCollectorSize, thread float &nearestOM, thread int &nearestPlanet, thread RTXV &M, const float vectorLength){
+void RTXBVHRayForIntersect(device const projection *parti, device const metalBVHNode &rBVH, const RTXV vector, thread const RTXV &camera, device const metalBVHNode *BVHCollector, const int BVHCollectorSize, thread float &nearestOM, thread int &nearestPlanet, thread RTXV &M, const float vectorLength, bool GLECalc = false, thread const int *passedLens = nullptr, int passedCount = 0){
     if(rBVH.left == -1 && rBVH.right == -1){
         for(int i = 0;i < rBVH.count;i++){
             long p = rBVH.indices[i];
-            RTXV Mcandi = RTXVectorCalcM(vector, {camera.x, camera.y, camera.z}, {parti[p].x, parti[p].y, parti[p].z}, parti[p].r, vectorLength);
+            if(GLECalc){
+                bool passed = false;
+                for(int j = 0;j < passedCount; j++){
+                    if(passedLens[j] == p){
+                        passed = true;
+                        break;
+                    }
+                }
+                if(passed)continue;
+            }
+            
+            RTXV P = {parti[p].x, parti[p].y, parti[p].z};
+            RTXV Mcandi = GLECalc ? RTXGLEVectorCalcM(vector, camera, P, parti[p].GLERadius, vectorLength) : RTXVectorCalcM(vector, camera, P, parti[p].r, vectorLength);
+            
             if(Mcandi.intersect == false){
                 continue;
             }else{
@@ -180,12 +221,12 @@ void RTXBVHRayForIntersect(device const projection *parti, device const metalBVH
     }
     if(rBVH.left != -1){
         if(RTXBVHRayAABB(BVHCollector[rBVH.left], vector, camera)){
-            RTXBVHRayForIntersect(parti, BVHCollector[rBVH.left], vector, camera, BVHCollector, BVHCollectorSize, nearestOM, nearestPlanet, M, vectorLength);
+            RTXBVHRayForIntersect(parti, BVHCollector[rBVH.left], vector, camera, BVHCollector, BVHCollectorSize, nearestOM, nearestPlanet, M, vectorLength, GLECalc, passedLens, passedCount);
         }
     }
     if(rBVH.right != -1){
         if(RTXBVHRayAABB(BVHCollector[rBVH.right], vector, camera)){
-            RTXBVHRayForIntersect(parti, BVHCollector[rBVH.right], vector, camera, BVHCollector, BVHCollectorSize, nearestOM, nearestPlanet, M, vectorLength);
+            RTXBVHRayForIntersect(parti, BVHCollector[rBVH.right], vector, camera, BVHCollector, BVHCollectorSize, nearestOM, nearestPlanet, M, vectorLength, GLECalc, passedLens, passedCount);
         }
     }
     return ;
@@ -240,9 +281,9 @@ void StellarHaloDetect(device const projection *parti, device const int *suns, l
             float q = STLength / parti[p].r;
             I = 1.5 - 0.5 * q * q;
         }
-        R = parti[p].c1 * I;
-        G = parti[p].c2 * I;
-        B = parti[p].c3 * I;
+        R = R + parti[p].c1 * I;
+        G = G + parti[p].c2 * I;
+        B = B + parti[p].c3 * I;
     }
 }
 void getTextureByCube(device const projection &planet, device const uint8_t *texture, int textureID, int S, const RTXV vector, thread int &c1, thread int &c2, thread int &c3, thread int &c4){
@@ -342,6 +383,11 @@ kernel void RTXPath(
                     
                     device const projection *sky,
                     
+                    device const metalBVHNode *metalGLEBVHCollector,
+                    device const int *metalGLEBVHCollectorSize,
+                    device const bool *lowGLE,
+                    device const int *GLEMAXCount,
+                    
                     device uint8_t *R,
                     device uint8_t *G,
                     device uint8_t *B,
@@ -350,11 +396,49 @@ kernel void RTXPath(
 {
     uint index = pos.y * *Width + pos.x;
     
-    /* Execute BVH & Synchronize Calculate intersect*/
+    /* Execute BVH & Synchronize Calculate intersect && GLE Calculation*/
+    RTXV O = {cam->x, cam->y, cam->z};
+    RTXV V = VectorUnit(RTXVector[index]);
+    
     float nearestOM = INFINITY;
     int nearestPlanet = -1;
     RTXV M;
-    RTXBVHRayForIntersect(parti, metalBVHCollector[0], RTXVector[index], {cam->x, cam->y, cam->z}, metalBVHCollector, *metalBVHCollectorSize, nearestOM, nearestPlanet, M, RTXVectorLength[index]);
+    
+    int passedLens[16];
+    int passedCount = 0;
+    
+    int maxCount = clamp(*GLEMAXCount, 0, 16);
+    
+    for(int g = 0;g <= maxCount;g++){
+        nearestOM = INFINITY;
+        nearestPlanet = -1;
+        
+        RTXBVHRayForIntersect(parti, metalBVHCollector[0], V, O, metalBVHCollector, *metalBVHCollectorSize, nearestOM, nearestPlanet, M, 1.0f);
+        
+        if(!(*lowGLE) || *metalGLEBVHCollectorSize == 0 || g >= maxCount)break;
+        
+        float GLEnearestOM = INFINITY;
+        int GLEnearestPlanet = -1;
+        RTXV GLEM;
+        
+        RTXBVHRayForIntersect(parti, metalGLEBVHCollector[0], V, O, metalGLEBVHCollector, *metalGLEBVHCollectorSize, GLEnearestOM, GLEnearestPlanet, GLEM, 1.0f, true, passedLens, passedCount);
+        
+        if(GLEnearestPlanet == -1 || nearestOM <= GLEnearestOM)break;
+        /* Lensing */
+        int p = GLEnearestPlanet;
+        RTXV B = {
+            parti[p].x - GLEM.x,
+            parti[p].y - GLEM.y,
+            parti[p].z - GLEM.z
+        };
+        float b2 = VectorDotMul(B, B);
+        if(b2 <= 0) break;
+        float k = parti[p].GLEFactorK / b2;
+        V = VectorUnit(VectorPlus(V, VectorMul(B, k)));
+        O = GLEM;
+        passedLens[passedCount++] = p;
+    }
+
     
     bool isStellar = false;
     for(long i = 0;i < *suns_size;i++){
@@ -366,10 +450,10 @@ kernel void RTXPath(
     if(nearestPlanet == -1 || isStellar){
         int RR = 0, RG = 0, RB = 0, RA = 0;
         if(*hasSky && nearestPlanet == -1){
-            getTextureByCube(*sky, skyTexture, 0, *skyS, RTXVector[index], RR, RG, RB, RA);
+            getTextureByCube(*sky, skyTexture, 0, *skyS, V, RR, RG, RB, RA);
         }
         uint8_t SR = 0, SG = 0, SB = 0;
-        StellarHaloDetect(parti, suns, *suns_size, RTXVector[index], {cam->x, cam->y, cam->z}, SR, SG, SB);
+        StellarHaloDetect(parti, suns, *suns_size, V, O, SR, SG, SB);
         R[index] = min(255, RR + SR);
         G[index] = min(255, RG + SG);
         B[index] = min(255, RB + SB);
@@ -427,7 +511,7 @@ kernel void RTXPath(
     if(*RTXReflect > 1){
         RTXV MrPre = M;
         RTXV Mr;
-        RTXV DirectVector = RTXVector[index];
+        RTXV DirectVector = V;
         projection PreP = parti[nearestPlanet];
         float WR = 1.0;
         float RRefPre = R[index], GRefPre = G[index], BRefPre = B[index];
