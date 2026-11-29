@@ -19,6 +19,7 @@
 using namespace std;
 
 double G=6.674e-11;
+double c=2.99792458e8;
 double dt=0.01;
 const double ess=1e-12;
 int width=1512;
@@ -29,6 +30,7 @@ double rocheK=1.26;
 int disintegrate_num=1;
 double disK=2.0;
 int RTXReflect = 1;
+extern struct SysSetting ss;
 struct particle{
     string name;
     double x,y,z;
@@ -49,6 +51,7 @@ struct particle{
     double w_velocity = 2 * M_PI / (T * 3600);//(RAD)
     double rotation = 0;
     bool merged = false;
+    double GLEradiusLens() const;
 };
 struct camera{
     double x,y,z;
@@ -134,6 +137,7 @@ struct BVHNode{
     int left = -1, right = -1;
 };
 vector<BVHNode> BVHCollector;
+vector<BVHNode> GLEBVHCollector;
 void RTXInitial(int rtxheight = height, int rtxwidth = width);
 void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector<particle> &parti, vector<int> suns);
 void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const vector<particle> &parti, const vector<int> &suns);
@@ -149,7 +153,36 @@ struct SysSetting{
     
     bool textureChanged = true;
     bool backgroundChanged = true;
+    
+    bool lowGravityLensEffect = false;
+    double leastEffectiveAngular = 1e-4;
+    int GLEleastFindCount = 10;
+    
+    bool Collision = true;
+    double Collisionk = 0.5;
 }ss;
+double particle::GLEradiusLens() const{
+    return (4 * G * mass) / (ss.leastEffectiveAngular * c * c);
+}
+double VectorDotMul(RTXV A, RTXV B){
+    return A.x * B.x + A.y * B.y + A.z * B.z;
+}
+double VectorLength(RTXV A){
+    return sqrt(A.x * A.x + A.y * A.y + A.z * A.z);
+}
+RTXV VectorUnit(RTXV A){
+    double abs = VectorLength(A);
+    RTXV Result = {
+        A.x / abs, A.y / abs, A.z / abs
+    };
+    return Result;
+}
+RTXV VectorMul(RTXV A, double k){
+    return {A.x * k, A.y * k, A.z * k};
+}
+RTXV VectorPlus(RTXV A, RTXV B){
+    return {A.x + B.x, A.y + B.y, A.z + B.z};
+}
 int main()
 {
     vector<particle> planet;
@@ -162,7 +195,7 @@ int main()
     // planet.push_back({"Planet",100,0,0,2,0,0,1000,10,5,197,245,255});
     //Initial
     cam={0,0,-200,0,0,60,0,0,0};
-    SDL_Window* win=SDL_CreateWindow("Space Sim ver3.0",width,height,SDL_WINDOW_RESIZABLE);
+    SDL_Window* win=SDL_CreateWindow("Space Sim ver3.1",width,height,SDL_WINDOW_RESIZABLE);
     SDL_Renderer* ren=SDL_CreateRenderer(win,nullptr);
     SDL_SetWindowPosition(win,SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED);
     SDL_SetWindowRelativeMouseMode(win, true);
@@ -203,343 +236,347 @@ int main()
     bool isMetal=false;
     //Renderer
     bool shader=false;
-    bool rtx = false;
+    bool rtx = true;
     //Initial RTX parameters
     int last_width=-1, last_height=-1, last_fov=-1, last_ssaa=-1, last_ssaamulti=-1;
     bool debug_bvh = false;
     int debug_bvh_max = 3;
 
     while(running){
-        int initialT=0.7*height;
-        int iniline=initialT;
-        newx.resize(planet.size());
-        newy.resize(planet.size());
-        newz.resize(planet.size());
-        newax.resize(planet.size());
-        neway.resize(planet.size());
-        newaz.resize(planet.size());
-        SDL_PollEvent(&event);
-        SDL_GetWindowSize(win,&width,&height);
-        if(last_width != width || last_height != height || last_fov != cam.fov || last_ssaa != (int)ss.SSAA || last_ssaamulti != ss.SSAA_multi){
-            if(ss.SSAA){
-                RTXInitial(height*ss.SSAA_multi, width*ss.SSAA_multi);
-            }else{
-                RTXInitial();
+        @autoreleasepool {
+            int initialT=0.7*height;
+            int iniline=initialT;
+            newx.resize(planet.size());
+            newy.resize(planet.size());
+            newz.resize(planet.size());
+            newax.resize(planet.size());
+            neway.resize(planet.size());
+            newaz.resize(planet.size());
+            SDL_PollEvent(&event);
+            SDL_GetWindowSize(win,&width,&height);
+            if(last_width != width || last_height != height || last_fov != cam.fov || last_ssaa != (int)ss.SSAA || last_ssaamulti != ss.SSAA_multi){
+                if(ss.SSAA){
+                    RTXInitial(height*ss.SSAA_multi, width*ss.SSAA_multi);
+                }else{
+                    RTXInitial();
+                }
+                last_width = width;
+                last_height = height;
+                last_fov = cam.fov;
+                last_ssaa = (int)ss.SSAA;
+                last_ssaamulti = ss.SSAA_multi;
             }
-            last_width = width;
-            last_height = height;
-            last_fov = cam.fov;
-            last_ssaa = (int)ss.SSAA;
-            last_ssaamulti = ss.SSAA_multi;
-        }
-        
-        switch(event.type){
-            case SDL_EVENT_QUIT:{
-                running=false;
-                break;
-            }case SDL_EVENT_KEY_DOWN:{
-                if(isTyping==false&&shipisTyping==false&&targetisTyping==false){
-                    if(event.key.key==SDLK_UP){
-                        if(AutoDTime&&accelerate<9999999999999999){
-                            second+=accelerate;
-                            accelerate+=5;
+            
+            switch(event.type){
+                case SDL_EVENT_QUIT:{
+                    running=false;
+                    break;
+                }case SDL_EVENT_KEY_DOWN:{
+                    if(isTyping==false&&shipisTyping==false&&targetisTyping==false){
+                        if(event.key.key==SDLK_UP){
+                            if(AutoDTime&&accelerate<9999999999999999){
+                                second+=accelerate;
+                                accelerate+=5;
+                            }
+                            else dt*=10;
+                        }else if(event.key.key==SDLK_DOWN){
+                            if(AutoDTime&&accelerate<9999999999999999){
+                                second-=accelerate;
+                                accelerate+=5;
+                            }
+                            else dt*=0.1;
+                        }else if(event.key.key==SDLK_LEFT){
+                            cam.fov=max(20.0,cam.fov-10.0);
+                        }else if(event.key.key==SDLK_RIGHT){
+                            cam.fov=min(160.0,cam.fov+10.0);
+                        }else if(event.key.key==SDLK_P){
+                            acceleration*=10;
+                        }else if(event.key.key==SDLK_O&&acceleration>0.2){
+                            acceleration*=0.1;
+                        }else if(event.key.key==SDLK_TAB){
+                            pause=!pause;
+                        }else if(event.key.key==SDLK_T){
+                            isTyping=true;
+                            commandbuf="";
+                            currentbuf.clear();
+                            line=0;
+                            currentbuf.push_back(">");
+                            SDL_StartTextInput(win);
                         }
-                        else dt*=10;
-                    }else if(event.key.key==SDLK_DOWN){
-                        if(AutoDTime&&accelerate<9999999999999999){
-                            second-=accelerate;
-                            accelerate+=5;
+                    }
+                    if(event.key.key==SDLK_ESCAPE){
+                        if(isTyping==true){
+                            isTyping=false;
+                            SDL_StopTextInput(win);
+                            if(SpaceShipMode)pause=false;
+                        }else{
+                            mouse_locked=false;
+                            SDL_SetWindowRelativeMouseMode(win, false);
                         }
-                        else dt*=0.1;
-                    }else if(event.key.key==SDLK_LEFT){
-                        cam.fov=max(20.0,cam.fov-10.0);
-                    }else if(event.key.key==SDLK_RIGHT){
-                        cam.fov=min(160.0,cam.fov+10.0);
-                    }else if(event.key.key==SDLK_P){
-                        acceleration*=10;
-                    }else if(event.key.key==SDLK_O&&acceleration>0.2){
-                        acceleration*=0.1;
-                    }else if(event.key.key==SDLK_TAB){
-                        pause=!pause;
-                    }else if(event.key.key==SDLK_T){
-                        isTyping=true;
-                        commandbuf="";
-                        currentbuf.clear();
-                        line=0;
-                        currentbuf.push_back(">");
-                        SDL_StartTextInput(win);
+                    }
+                    break;
+                }
+                case SDL_EVENT_KEY_UP:{
+                    if(isTyping==false&&shipisTyping==false&&targetisTyping==false){
+                        if(event.key.key==SDLK_UP){
+                            accelerate=1;
+                        }
+                        if(event.key.key==SDLK_DOWN){
+                            accelerate=1;
+                        }
+                    }
+                    break;
+                }
+                case SDL_EVENT_MOUSE_MOTION:{
+                    if(!mouse_locked)break;
+                    if(cam.yaw>360)cam.yaw-=360;
+                    if(cam.yaw<0)cam.yaw+=360;
+                    if(cam.pitch>90)cam.pitch=90;
+                    if(cam.pitch<-90)cam.pitch=-90;
+                    
+                    cam.yaw   += event.motion.xrel * mousesensitivity;
+                    cam.pitch -= event.motion.yrel * mousesensitivity;
+                }
+                case SDL_EVENT_MOUSE_BUTTON_DOWN:{
+                    if(!mouse_locked){
+                        mouse_locked=true;
+                        SDL_SetWindowRelativeMouseMode(win, true);
                     }
                 }
-                if(event.key.key==SDLK_ESCAPE){
-                    if(isTyping==true){
+            }
+            SDL_SetRenderDrawColor(ren,0,0,0,255);
+            SDL_RenderClear(ren);
+            
+            //COMPUTE POSITION t+dt
+            if(pause==false){
+                if(isMetal==true)position_movement_METAL(planet,newx,newy,newz,newax,neway,newaz,roche,roc,SpaceShipMode);
+                else position_movement(planet,newx,newy,newz,newax,neway,newaz,roche,roc,SpaceShipMode);
+            }
+            if(roche==true){
+                //Merge function
+                long fsize=planet.size();
+                for(int i=0;i<fsize;i++){
+                    if(planet[i].merged==true){
+                        planet.erase(planet.begin()+i);
+                        i--;
+                        fsize--;
+                    }
+                }
+                //Roche function
+                planet.insert(planet.end(),roc.begin(),roc.end());
+                roc.clear();
+            }
+            
+            //ROTATION
+            if(!pause && ss.rotationable){
+                for(int i = 0;i < planet.size();i++){
+                    planet[i].rotation += planet[i].w_velocity * dt;
+                    if(planet[i].rotation > (2 * M_PI))planet[i].rotation -= (2 * M_PI);
+                    if(planet[i].rotation < (-2 * M_PI))planet[i].rotation += (2 * M_PI);
+                }
+            }
+            
+            //RENDER
+            vector<projection> rendering;
+            for(int cur=0;cur<planet.size();cur++){
+                // drawCircle(ren,planet[cur],cam);
+                if(planet[cur].name==camera_lockin&&camera_locked==true){
+                    cam.x=planet[cur].x;
+                    cam.y=planet[cur].y;
+                    cam.z=planet[cur].z;
+                    continue;
+                }
+                Screen(planet[cur],cam);
+                if(res.sz>1e-1){
+                    double fl=height/(2.0*tan(cam.fov*(M_PI/180.0)*0.5));
+                    double rr=planet[cur].radius*fl/res.sz;
+                    if(rr<1)rr=1; if(rr>2000)rr=2000;
+                    if(res.sx+rr<0||res.sx-rr>width||res.sy+rr<0||res.sy-rr>height) continue;
+                    rendering.push_back({planet[cur].name,planet[cur].x,planet[cur].y,planet[cur].z,res.sx,res.sy,res.sz,planet[cur].c1,planet[cur].c2,planet[cur].c3,planet[cur].c4,planet[cur].radius,planet[cur].stellar});
+                }
+            }
+            sort(rendering.begin(),rendering.end(),[](const projection& a,const projection&b){
+                return a.sz>b.sz;
+            });
+            bool target=false;
+            if(rtx == true && planet.size()>0){
+                vector<int> suns;
+                for(int i = 0;i < planet.size();i++){
+                    if(planet[i].stellar){
+                        suns.push_back(i);
+                        if(perform < 3){
+                            break;
+                        }
+                    }
+                }
+                if(isMetal)RTXRenderMetal(ren, rendering, planet, suns);
+                else RTXRender(ren, rendering, planet, suns);
+                if(debug_bvh)DrawBVHDebug(ren, BVHCollector, cam, debug_bvh_max);
+            }else{
+                for(int cur=0;cur<rendering.size();cur++){
+                    if(SpaceShipMode&&myship.target&&myship.target_name==rendering[cur].name)target=true;
+                    else target=false;
+                    if(!shader){
+                        SDL_SetRenderDrawColor(ren,rendering[cur].c1,rendering[cur].c2,rendering[cur].c3,rendering[cur].c4);
+                        drawCircle3(ren,rendering[cur],cam.fov,target);
+                    }
+                    if(shader){
+                        if(rendering[cur].stellar) {
+                            DrawStellarShader(ren, rendering[cur], cam.fov);
+                            //                    SDL_SetRenderDrawColor(ren,rendering[cur].c1,rendering[cur].c2,rendering[cur].c3,rendering[cur].c4);
+                            //                    DrawStellarShader(ren, rendering[cur], cam.fov,target);
+                            //                    drawCircle3(ren,rendering[cur],cam.fov,target);
+                            continue;
+                        }
+                        if(sqrt((cam.x-rendering[cur].x)*(cam.x-rendering[cur].x)+(cam.y-rendering[cur].y)*(cam.y-rendering[cur].y)+(cam.z-rendering[cur].z))>1e16&&perform==1){
+                            SDL_SetRenderDrawColor(ren,rendering[cur].c1,rendering[cur].c2,rendering[cur].c3,rendering[cur].c4);
+                            drawCircle3(ren,rendering[cur],cam.fov,target);
+                            continue;
+                        }
+                        DrawCircleShader(ren, rendering[cur], cam.fov, target, 0, 0, 0, 0);
+                        double stellar_intensity=0;
+                        double lx = 0, ly = 0, lz = 0;
+                        double dr=ess;
+                        for(int i=0;i<planet.size();i++){
+                            if(planet[i].stellar==true){
+                                double drx=planet[i].x-rendering[cur].x;
+                                double dry=planet[i].y-rendering[cur].y;
+                                double drz=planet[i].z-rendering[cur].z;
+                                dr=sqrt(drx*drx+dry*dry+drz*drz)+ess;
+                                //IDK WHY BUT THIS VECTOR IS GOOD TO WORK
+                                
+                                double a=cam.yaw*(M_PI/180.0);
+                                double b=cam.pitch*(M_PI/180.0);
+                                double rx = drx * cos(a) - drz * sin(a);
+                                double rz1 = drx * sin(a) + drz * cos(a);
+                                double ry = dry * cos(b) - rz1 * sin(b);
+                                double rz = dry * sin(b) + rz1 * cos(b);
+                                double view_dist = sqrt(rx * rx + ry * ry + rz * rz) + ess;
+                                double k = 0.05;
+                                
+                                float d = dr / planet[i].radius;
+                                double I0 = 1000000.0;
+                                double physical_intensity = I0 / (d * d + 1.0);
+                                float scale = 2.0f;
+                                stellar_intensity = max(1.0,log10(physical_intensity * scale + 1.0) / log10(I0 * scale + 1.0));
+                                
+                                lx += stellar_intensity * rx / view_dist;
+                                ly += stellar_intensity * -ry / view_dist;
+                                lz += stellar_intensity * -rz / view_dist;
+                                SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_ADD);
+                                DrawCircleShader(ren, rendering[cur], cam.fov, target, lx, ly, lz, stellar_intensity);
+                                if(perform<=2){
+                                    break;
+                                }
+                            }
+                        }
+                        SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
+                    }
+                }
+            }
+            /*COMPUTE MOVEMENT*/
+            if(isTyping==false){
+                if(SpaceShipMode==false)camera_movement(cam,friction,acceleration,camera_locked,camera_lockin,planet,stand,standon, pause);
+                if(SpaceShipMode==true){
+                    if(myship.initial==false){
+                        shipisTyping=true;
+                        YourSpaceShip(cam, event, win, ren, pause, iniline);
+                    }else{
+                        shipisTyping=false;
+                        InMyShip(cam, event, win, ren, iniline, targetisTyping, planet, pause, debug, font);
+                    }
+                    
+                }
+            }
+            /*Console Input*/
+            if(isTyping==true){
+                if(SpaceShipMode)pause=true;
+                if(event.type==SDL_EVENT_TEXT_INPUT){
+                    commandbuf+=event.text.text;
+                    currentbuf[line]+=event.text.text;
+                }else if(event.type==SDL_EVENT_KEY_DOWN){
+                    if(event.key.key==SDLK_BACKSPACE&&currentbuf[line].size()>1){
+                        commandbuf.pop_back();
+                        currentbuf[line].pop_back();
+                    }
+                    if((SDL_KMOD_LSHIFT&event.key.mod)&&event.key.key==SDLK_RETURN){
+                        if(initialT+line*0.5*fontsize>height-fontsize*0.5){
+                            iniline-=(0.5*fontsize);
+                        }
+                        line+=1;
+                        commandbuf+=" ";
+                        currentbuf.push_back(">");
+                    }else if(event.key.key==SDLK_RETURN){
+                        execute(planet,commandbuf,pause,roche,debug,SpaceShipMode,cam,camera_lockin,camera_locked,win,shader,isMetal,AutoDTime,second,fps,perform,rtx, stand,standon, debug_bvh, debug_bvh_max);
                         isTyping=false;
                         SDL_StopTextInput(win);
                         if(SpaceShipMode)pause=false;
-                    }else{
-                        mouse_locked=false;
-                        SDL_SetWindowRelativeMouseMode(win, false);
-                    }
-                }
-                break;
-            }
-            case SDL_EVENT_KEY_UP:{
-                if(isTyping==false&&shipisTyping==false&&targetisTyping==false){
-                    if(event.key.key==SDLK_UP){
-                        accelerate=1;
-                    }
-                    if(event.key.key==SDLK_DOWN){
-                        accelerate=1;
-                    }
-                }
-                break;
-            }
-            case SDL_EVENT_MOUSE_MOTION:{
-                if(!mouse_locked)break;
-                if(cam.yaw>360)cam.yaw-=360;
-                if(cam.yaw<0)cam.yaw+=360;
-                if(cam.pitch>90)cam.pitch=90;
-                if(cam.pitch<-90)cam.pitch=-90;
-
-                cam.yaw   += event.motion.xrel * mousesensitivity;
-                cam.pitch -= event.motion.yrel * mousesensitivity;
-            }
-            case SDL_EVENT_MOUSE_BUTTON_DOWN:{
-                if(!mouse_locked){
-                    mouse_locked=true;
-                    SDL_SetWindowRelativeMouseMode(win, true);
-                }
-            }
-        }
-        SDL_SetRenderDrawColor(ren,0,0,0,255);
-        SDL_RenderClear(ren);
-        
-        //COMPUTE POSITION t+dt
-        if(pause==false){
-            if(isMetal==true)position_movement_METAL(planet,newx,newy,newz,newax,neway,newaz,roche,roc,SpaceShipMode);
-            else position_movement(planet,newx,newy,newz,newax,neway,newaz,roche,roc,SpaceShipMode);
-        }
-        if(roche==true){
-            //Merge function
-            long fsize=planet.size();
-            for(int i=0;i<fsize;i++){
-                if(planet[i].merged==true){
-                    planet.erase(planet.begin()+i);
-                    i--;
-                    fsize--;
-                }
-            }
-            //Roche function
-            planet.insert(planet.end(),roc.begin(),roc.end());
-            roc.clear();
-        }
-        
-        //ROTATION
-        if(!pause && ss.rotationable){
-            for(int i = 0;i < planet.size();i++){
-                planet[i].rotation += planet[i].w_velocity * dt;
-                if(planet[i].rotation > (2 * M_PI))planet[i].rotation -= (2 * M_PI);
-                if(planet[i].rotation < (-2 * M_PI))planet[i].rotation += (2 * M_PI);
-            }
-        }
-        
-        //RENDER
-        vector<projection> rendering;
-        for(int cur=0;cur<planet.size();cur++){
-            // drawCircle(ren,planet[cur],cam);
-            if(planet[cur].name==camera_lockin&&camera_locked==true){
-                cam.x=planet[cur].x;
-                cam.y=planet[cur].y;
-                cam.z=planet[cur].z;
-                continue;
-            }
-            Screen(planet[cur],cam);
-            if(res.sz>1e-1){
-                double fl=height/(2.0*tan(cam.fov*(M_PI/180.0)*0.5));
-                double rr=planet[cur].radius*fl/res.sz;
-                if(rr<1)rr=1; if(rr>2000)rr=2000;
-                if(res.sx+rr<0||res.sx-rr>width||res.sy+rr<0||res.sy-rr>height) continue;
-                rendering.push_back({planet[cur].name,planet[cur].x,planet[cur].y,planet[cur].z,res.sx,res.sy,res.sz,planet[cur].c1,planet[cur].c2,planet[cur].c3,planet[cur].c4,planet[cur].radius,planet[cur].stellar});
-            }
-        }
-        sort(rendering.begin(),rendering.end(),[](const projection& a,const projection&b){
-            return a.sz>b.sz;
-        });
-        bool target=false;
-        if(rtx == true && planet.size()>0){
-            vector<int> suns;
-            for(int i = 0;i < planet.size();i++){
-                if(planet[i].stellar){
-                    suns.push_back(i);
-                    if(perform < 3){
-                        break;
-                    }
-                }
-            }
-            if(isMetal)RTXRenderMetal(ren, rendering, planet, suns);
-            else RTXRender(ren, rendering, planet, suns);
-            if(debug_bvh)DrawBVHDebug(ren, BVHCollector, cam, debug_bvh_max);
-        }else{
-            for(int cur=0;cur<rendering.size();cur++){
-                if(SpaceShipMode&&myship.target&&myship.target_name==rendering[cur].name)target=true;
-                else target=false;
-                if(!shader){
-                    SDL_SetRenderDrawColor(ren,rendering[cur].c1,rendering[cur].c2,rendering[cur].c3,rendering[cur].c4);
-                    drawCircle3(ren,rendering[cur],cam.fov,target);
-                }
-                if(shader){
-                    if(rendering[cur].stellar) {
-                        DrawStellarShader(ren, rendering[cur], cam.fov);
-                        //                    SDL_SetRenderDrawColor(ren,rendering[cur].c1,rendering[cur].c2,rendering[cur].c3,rendering[cur].c4);
-                        //                    DrawStellarShader(ren, rendering[cur], cam.fov,target);
-                        //                    drawCircle3(ren,rendering[cur],cam.fov,target);
+                        
+                        SDL_RenderPresent(ren);
                         continue;
                     }
-                    if(sqrt((cam.x-rendering[cur].x)*(cam.x-rendering[cur].x)+(cam.y-rendering[cur].y)*(cam.y-rendering[cur].y)+(cam.z-rendering[cur].z))>1e16&&perform==1){
-                        SDL_SetRenderDrawColor(ren,rendering[cur].c1,rendering[cur].c2,rendering[cur].c3,rendering[cur].c4);
-                        drawCircle3(ren,rendering[cur],cam.fov,target);
-                        continue;
-                    }
-                    DrawCircleShader(ren, rendering[cur], cam.fov, target, 0, 0, 0, 0);
-                    double stellar_intensity=0;
-                    double lx = 0, ly = 0, lz = 0;
-                    double dr=ess;
-                    for(int i=0;i<planet.size();i++){
-                        if(planet[i].stellar==true){
-                            double drx=planet[i].x-rendering[cur].x;
-                            double dry=planet[i].y-rendering[cur].y;
-                            double drz=planet[i].z-rendering[cur].z;
-                            dr=sqrt(drx*drx+dry*dry+drz*drz)+ess;
-                            //IDK WHY BUT THIS VECTOR IS GOOD TO WORK
-                            
-                            double a=cam.yaw*(M_PI/180.0);
-                            double b=cam.pitch*(M_PI/180.0);
-                            double rx = drx * cos(a) - drz * sin(a);
-                            double rz1 = drx * sin(a) + drz * cos(a);
-                            double ry = dry * cos(b) - rz1 * sin(b);
-                            double rz = dry * sin(b) + rz1 * cos(b);
-                            double view_dist = sqrt(rx * rx + ry * ry + rz * rz) + ess;
-                            double k = 0.05;
-                            
-                            float d = dr / planet[i].radius;
-                            double I0 = 1000000.0;
-                            double physical_intensity = I0 / (d * d + 1.0);
-                            float scale = 2.0f;
-                            stellar_intensity = max(1.0,log10(physical_intensity * scale + 1.0) / log10(I0 * scale + 1.0));
-                            
-                            lx += stellar_intensity * rx / view_dist;
-                            ly += stellar_intensity * -ry / view_dist;
-                            lz += stellar_intensity * -rz / view_dist;
-                            SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_ADD);
-                            DrawCircleShader(ren, rendering[cur], cam.fov, target, lx, ly, lz, stellar_intensity);
-                            if(perform<=2){
-                                break;
-                            }
+                    if((SDL_KMOD_GUI&event.key.mod)&&event.key.key==SDLK_V){
+                        if(SDL_HasClipboardText()){
+                            char* text=SDL_GetClipboardText();
+                            commandbuf+=text;
+                            currentbuf[line]+=text;
+                            SDL_free(text);
                         }
                     }
-                    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_NONE);
-                }
-            }
-        }
-        /*COMPUTE MOVEMENT*/
-        if(isTyping==false){
-            if(SpaceShipMode==false)camera_movement(cam,friction,acceleration,camera_locked,camera_lockin,planet,stand,standon, pause);
-            if(SpaceShipMode==true){
-                if(myship.initial==false){
-                    shipisTyping=true;
-                    YourSpaceShip(cam, event, win, ren, pause, iniline);
-                }else{
-                    shipisTyping=false;
-                    InMyShip(cam, event, win, ren, iniline, targetisTyping, planet, pause, debug, font);
-                }
-                
-            }
-        }
-        /*Console Input*/
-        if(isTyping==true){
-            if(SpaceShipMode)pause=true;
-            if(event.type==SDL_EVENT_TEXT_INPUT){
-                commandbuf+=event.text.text;
-                currentbuf[line]+=event.text.text;
-            }else if(event.type==SDL_EVENT_KEY_DOWN){
-                if(event.key.key==SDLK_BACKSPACE&&currentbuf[line].size()>1){
-                    commandbuf.pop_back();
-                    currentbuf[line].pop_back();
-                }
-                if((SDL_KMOD_LSHIFT&event.key.mod)&&event.key.key==SDLK_RETURN){
-                    if(initialT+line*0.5*fontsize>height-fontsize*0.5){
-                        iniline-=(0.5*fontsize);
-                    }
-                    line+=1;
-                    commandbuf+=" ";
-                    currentbuf.push_back(">");
-                }else if(event.key.key==SDLK_RETURN){
-                    execute(planet,commandbuf,pause,roche,debug,SpaceShipMode,cam,camera_lockin,camera_locked,win,shader,isMetal,AutoDTime,second,fps,perform,rtx, stand,standon, debug_bvh, debug_bvh_max);
-                    isTyping=false;
-                    SDL_StopTextInput(win);
-                    if(SpaceShipMode)pause=false;
                     
-                    SDL_RenderPresent(ren);
-                    continue;
                 }
-                if((SDL_KMOD_GUI&event.key.mod)&&event.key.key==SDLK_V){
-                    if(SDL_HasClipboardText()){
-                        char* text=SDL_GetClipboardText();
-                        commandbuf+=text;
-                        currentbuf[line]+=text;
-                        SDL_free(text);
-                    }
+                SDL_SetRenderDrawColor(ren,255,255,255,255);
+                for(int i=0;i<=line;i++){
+                    SDL_RenderDebugText(ren,50,iniline+i*0.5*fontsize,currentbuf[i].c_str());
                 }
-                
             }
-            SDL_SetRenderDrawColor(ren,255,255,255,255);
-            for(int i=0;i<=line;i++){
-                SDL_RenderDebugText(ren,50,iniline+i*0.5*fontsize,currentbuf[i].c_str());
+            /*Console Input*/
+            /*Debug*/
+            if(debug==true){
+                frame_count++;
+                Uint64 current_time=SDL_GetTicks();
+                if(current_time-last_time>=1000){
+                    fps=frame_count/((current_time-last_time)/1000.f);
+                    frame_count=0;
+                    last_time=current_time;
+                }
+                if(AutoDTime)dt=second/fps;
+                string debug_buf1="X:"+to_string(cam.x)+" Y:"+to_string(cam.y)+" Z:"+to_string(cam.z)+"  YAW:"+to_string(cam.yaw)+" PITCH:"+to_string(cam.pitch)+"    Quantity:"+to_string(planet.size());
+                if(AutoDTime){
+                    debug_buf1+=" Scale:";
+                    long minutes=second/60;
+                    long hours=second/3600;
+                    long days=second/86400;
+                    long years=second/31536000;
+                    if(years!=0)debug_buf1+=to_string(years)+"y ";
+                    if(days!=0)debug_buf1+=to_string(days%365)+"d ";
+                    if(hours!=0)debug_buf1+=to_string(hours%24)+"hr ";
+                    if(minutes!=0)debug_buf1+=to_string(minutes%60)+"min ";
+                    debug_buf1+=to_string(second%60)+"s /s";
+                }
+                string debug_buf2="RunSpeed(dt/s):"+to_string(dt)+" acceleration:"+to_string(acceleration)+" FOV:"+to_string(cam.fov)+" fps:"+to_string(fps);
+                string debug_buf3="RocheLimit:["+to_string(roche)+"]("+to_string(rocheK) + ")  Collision:["+to_string(ss.Collision)+"]("+to_string(ss.Collisionk)+")";
+                string debug_buf4="G:"+toScientific(G, 4);
+                string debug_buf5="SpaceShipMode:"+to_string(SpaceShipMode);
+                string debug_buf6="Shader: "+to_string(shader)+" RTX(ref:" + to_string(RTXReflect) + "): "+to_string(rtx);
+                string debug_buf7="Perform: "+to_string(perform) + " GPU(METAL): "+to_string(isMetal);
+                string debug_buf8="SSAA: "+to_string(ss.SSAA) + " SSAAx"+to_string(ss.SSAA_multi) + " Texture:" + to_string(ss.Texture) + " Rotation:"+to_string(ss.rotationable) + " Background:"+to_string(ss.hasbackground);
+                string debug_buf9="GLE(Gravity Lens Effect): "+to_string(ss.lowGravityLensEffect)+"(GLEMAXCount: "+to_string(ss.GLEleastFindCount)+")";
+                if(pause==true)debug_buf1+="  [PAUSE]";
+                SDL_SetRenderDrawColor(ren,255,255,255,255);
+                SDL_RenderDebugText(ren,20,10,debug_buf1.c_str());
+                SDL_RenderDebugText(ren,20,22,debug_buf2.c_str());
+                SDL_RenderDebugText(ren,20,34,debug_buf3.c_str());
+                SDL_RenderDebugText(ren,20,46,debug_buf4.c_str());
+                SDL_RenderDebugText(ren,20,58,debug_buf5.c_str());
+                SDL_RenderDebugText(ren,20,70,debug_buf6.c_str());
+                SDL_RenderDebugText(ren,20,82,debug_buf7.c_str());
+                SDL_RenderDebugText(ren,20,94,debug_buf8.c_str());
+                SDL_RenderDebugText(ren,20,106,debug_buf9.c_str());
             }
+            /*Debug*/
+            SDL_RenderPresent(ren);
         }
-        /*Console Input*/
-        /*Debug*/
-        if(debug==true){
-            frame_count++;
-            Uint64 current_time=SDL_GetTicks();
-            if(current_time-last_time>=1000){
-                fps=frame_count/((current_time-last_time)/1000.f);
-                frame_count=0;
-                last_time=current_time;
-            }
-            if(AutoDTime)dt=second/fps;
-            string debug_buf1="X:"+to_string(cam.x)+" Y:"+to_string(cam.y)+" Z:"+to_string(cam.z)+"  YAW:"+to_string(cam.yaw)+" PITCH:"+to_string(cam.pitch)+"    Quantity:"+to_string(planet.size());
-            if(AutoDTime){
-                debug_buf1+=" Scale:";
-                long minutes=second/60;
-                long hours=second/3600;
-                long days=second/86400;
-                long years=second/31536000;
-                if(years!=0)debug_buf1+=to_string(years)+"y ";
-                if(days!=0)debug_buf1+=to_string(days%365)+"d ";
-                if(hours!=0)debug_buf1+=to_string(hours%24)+"hr ";
-                if(minutes!=0)debug_buf1+=to_string(minutes%60)+"min ";
-                debug_buf1+=to_string(second%60)+"s /s";
-            }
-            string debug_buf2="RunSpeed(dt/s):"+to_string(dt)+" acceleration:"+to_string(acceleration)+" FOV:"+to_string(cam.fov)+" fps:"+to_string(fps);
-            string debug_buf3="RocheLimit:["+to_string(roche)+"] "+to_string(rocheK);
-            string debug_buf4="G:"+toScientific(G, 4);
-            string debug_buf5="SpaceShipMode:"+to_string(SpaceShipMode);
-            string debug_buf6="Shader: "+to_string(shader)+" RTX(ref:" + to_string(RTXReflect) + "): "+to_string(rtx);
-            string debug_buf7="Perform: "+to_string(perform) + " GPU(METAL): "+to_string(isMetal);
-            string debug_buf8="SSAA: "+to_string(ss.SSAA) + " SSAAx"+to_string(ss.SSAA_multi) + " Texture:" + to_string(ss.Texture) + " Rotation:"+to_string(ss.rotationable) + " Background:"+to_string(ss.hasbackground);
-            if(pause==true)debug_buf1+="  [PAUSE]";
-            SDL_SetRenderDrawColor(ren,255,255,255,255);
-            SDL_RenderDebugText(ren,20,10,debug_buf1.c_str());
-            SDL_RenderDebugText(ren,20,22,debug_buf2.c_str());
-            SDL_RenderDebugText(ren,20,34,debug_buf3.c_str());
-            SDL_RenderDebugText(ren,20,46,debug_buf4.c_str());
-            SDL_RenderDebugText(ren,20,58,debug_buf5.c_str());
-            SDL_RenderDebugText(ren,20,70,debug_buf6.c_str());
-            SDL_RenderDebugText(ren,20,82,debug_buf7.c_str());
-            SDL_RenderDebugText(ren,20,94,debug_buf8.c_str());
-        }
-        /*Debug*/
-        SDL_RenderPresent(ren);
     }
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
@@ -624,6 +661,9 @@ void camera_movement(camera &cam,double friction,double acceleration,bool& camer
     cam.vx *= friction; cam.vy *= friction; cam.vz *= friction;
     cam.x += cam.vx; cam.y += cam.vy; cam.z += cam.vz;
 }
+double VectorCollision(const double m1, const double m2, const double v1, const double v2, const double k){
+    return (m1 * v1 + m2 * v2 - k * m2 * (v1 - v2)) / (m1 + m2);
+}
 void position_movement(vector<particle> &planet,vector<double> &newx,vector<double> &newy,vector<double> &newz,vector<double> &newax,vector<double> &neway,vector<double> &newaz,bool roche,vector<particle> &roc,bool SpaceShipMode){
     if(SpaceShipMode){
 //        myship.ax=0; myship.ay=0; myship.az=0;
@@ -641,11 +681,25 @@ void position_movement(vector<particle> &planet,vector<double> &newx,vector<doub
         newz[cur]=planet[cur].z+planet[cur].vz*dt+0.5*planet[cur].az*dt*dt;
     }
     long fsize=planet.size();
+    
+    vector<double> oldvx(planet.size());
+    vector<double> oldvy(planet.size());
+    vector<double> oldvz(planet.size());
+    
+    if(ss.Collision){
+        #pragma omp parallel for
+        for (int i = 0; i < planet.size(); i++) {
+            oldvx[i] = planet[i].vx;
+            oldvy[i] = planet[i].vy;
+            oldvz[i] = planet[i].vz;
+        }
+    }
     #pragma omp parallel for
     for(int cur=0;cur<fsize;cur++){
         newax[cur]=0;
         neway[cur]=0;
         newaz[cur]=0;
+        double dpx = 0, dpy = 0, dpz = 0;
         for(int comp=0;comp<fsize;comp++){
             if(cur==comp)continue;
             double dx=newx[comp]-newx[cur];
@@ -675,9 +729,35 @@ void position_movement(vector<particle> &planet,vector<double> &newx,vector<doub
                 planet[cur].merged=true;
                 planet[comp].merged=true;
             }
+            
+            //Compute Collision
+            if(ss.Collision){
+                double R = planet[comp].radius + planet[cur].radius;
+                double dist = sqrt(dx*dx + dy*dy + dz*dz);
+                
+                if(r <= R && r > 0){
+                    RTXV vec = {dx, dy, dz};
+                    vec = VectorUnit(vec);
+                    
+                    double v1 = VectorDotMul({oldvx[cur], oldvy[cur], oldvz[cur]}, vec);
+                    double v2 = VectorDotMul({oldvx[comp], oldvy[comp], oldvz[comp]}, vec);
+                    
+                    if(v1 > v2){
+                        double dv = VectorCollision(planet[cur].mass, planet[comp].mass, v1, v2, ss.Collisionk) - v1;
+                        planet[cur].vx += dv * vec.x;
+                        planet[cur].vy += dv * vec.y;
+                        planet[cur].vz += dv * vec.z;
+                    }
+                    
+                    double D = (R - dist) * planet[comp].mass / (planet[cur].mass + planet[comp].mass);
+                    dpx -= D * vec.x;
+                    dpy -= D * vec.y;
+                    dpz -= D * vec.z;
+                }
+            }
         }
         planet[cur].vx+=0.5*(planet[cur].ax+newax[cur])*dt; planet[cur].vy+=0.5*(planet[cur].ay+neway[cur])*dt; planet[cur].vz+=0.5*(planet[cur].az+newaz[cur])*dt;
-        planet[cur].x=newx[cur]; planet[cur].y=newy[cur]; planet[cur].z=newz[cur];
+        planet[cur].x=newx[cur] + dpx; planet[cur].y=newy[cur] + dpy; planet[cur].z=newz[cur] + dpz;
         planet[cur].ax=newax[cur]; planet[cur].ay=neway[cur]; planet[cur].az=newaz[cur];
         
     }
@@ -726,7 +806,8 @@ void position_movement_METAL(vector<particle> &planet,vector<double> &newx,vecto
     
     if(N<=0)return;
     
-    static id<MTLBuffer> s_bufnx, s_bufny, s_bufnz, s_bufvx, s_bufvy, s_bufvz,s_bufax, s_bufay, s_bufaz, s_bufmass, s_bufradius;
+    static id<MTLBuffer> s_bufnx, s_bufny, s_bufnz, s_bufvx, s_bufvy, s_bufvz,s_bufax, s_bufay, s_bufaz, s_bufmass, s_bufradius, s_bufoldvx, s_bufoldvy, s_bufoldvz, s_bufdp;
+    
     static long s_lastCapacity = 0;
     
     if (N > s_lastCapacity) {
@@ -742,6 +823,10 @@ void position_movement_METAL(vector<particle> &planet,vector<double> &newx,vecto
         s_bufaz = [device newBufferWithLength:sizeof(float)*newCapacity options:MTLResourceStorageModeShared];
         s_bufmass = [device newBufferWithLength:sizeof(float)*newCapacity options:MTLResourceStorageModeShared];
         s_bufradius = [device newBufferWithLength:sizeof(float)*newCapacity options:MTLResourceStorageModeShared];
+        s_bufoldvx = [device newBufferWithLength:sizeof(float)*newCapacity options:MTLResourceStorageModeShared];
+        s_bufoldvy = [device newBufferWithLength:sizeof(float)*newCapacity options:MTLResourceStorageModeShared];
+        s_bufoldvz = [device newBufferWithLength:sizeof(float)*newCapacity options:MTLResourceStorageModeShared];
+        s_bufdp = [device newBufferWithLength:sizeof(float)*newCapacity*3 options:MTLResourceStorageModeShared];
         s_lastCapacity = newCapacity;
     }
     
@@ -758,7 +843,7 @@ void position_movement_METAL(vector<particle> &planet,vector<double> &newx,vecto
         ay[i]=planet[i].ay;
         az[i]=planet[i].az;
         mass[i]=(float)(planet[i].mass/Ms);
-        radius[i]=planet[i].radius;
+        radius[i]=(float)(planet[i].radius/Ls);
     }
     
     memcpy(s_bufnx.contents, nx.data(), sizeof(float)*N);
@@ -772,6 +857,9 @@ void position_movement_METAL(vector<particle> &planet,vector<double> &newx,vecto
     memcpy(s_bufaz.contents, az.data(), sizeof(float)*N);
     memcpy(s_bufmass.contents, mass.data(), sizeof(float)*N);
     memcpy(s_bufradius.contents, radius.data(), sizeof(float)*N);
+    memcpy(s_bufoldvx.contents, vx.data(), sizeof(float)*N);
+    memcpy(s_bufoldvy.contents, vy.data(), sizeof(float)*N);
+    memcpy(s_bufoldvz.contents, vz.data(), sizeof(float)*N);
     
     id<MTLCommandBuffer> cmd=[queuea commandBuffer];
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
@@ -792,6 +880,13 @@ void position_movement_METAL(vector<particle> &planet,vector<double> &newx,vecto
     [enc setBytes:&N length:sizeof(long) atIndex:12];
     [enc setBytes:&nG length:sizeof(float) atIndex:13];
     [enc setBytes:&SpaceShipMode length:sizeof(bool) atIndex:14];
+    [enc setBytes:&ss.Collision length:sizeof(ss.Collision) atIndex:15];
+    float cvrt_Collisionk = (float)ss.Collisionk;
+    [enc setBytes:&cvrt_Collisionk length:sizeof(cvrt_Collisionk) atIndex:16];
+    [enc setBuffer:s_bufoldvx offset:0 atIndex:17];
+    [enc setBuffer:s_bufoldvy offset:0 atIndex:18];
+    [enc setBuffer:s_bufoldvz offset:0 atIndex:19];
+    [enc setBuffer:s_bufdp offset:0 atIndex:20];
     
     MTLSize gridSize=MTLSizeMake(N,1,1);
     NSUInteger maxThreads = pipeline.maxTotalThreadsPerThreadgroup;
@@ -808,12 +903,13 @@ void position_movement_METAL(vector<particle> &planet,vector<double> &newx,vecto
     float* rax=(float*)s_bufax.contents;
     float* ray=(float*)s_bufay.contents;
     float* raz=(float*)s_bufaz.contents;
+    float* rdp=(float*)s_bufdp.contents;
     
     for(int i=0;i<N;i++){
-        //Backput Position
-//        planet[i].x=nx[i];
-//        planet[i].y=ny[i];
-//        planet[i].z=nz[i];
+        //Backput Position dp
+        planet[i].x += (double)rdp[i*3]   * Ls;
+        planet[i].y += (double)rdp[i*3+1] * Ls;
+        planet[i].z += (double)rdp[i*3+2] * Ls;
         //Backput Velocity
         planet[i].vx=rvx[i];
         planet[i].vy=rvy[i];
@@ -901,7 +997,18 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
         return;
     }
     if(n=="clear"){
-        p.clear();
+        string rv;
+        ssin>>rv;
+        if(rv=="")p.clear();
+        else{
+            for(int i = 0;i < p.size();i++){
+                if(p[i].name == rv){
+                    p.erase(p.begin()+i);
+                    if(ss.follow == i)ss.follow = -1;
+                    break;
+                }
+            }
+        }
         SpaceShipMode=false;
         ss.Texture = false;
         return;
@@ -1174,7 +1281,6 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
         for(int i = 0;i < p.size();i++){
             if(p[i].name == name){
                 p[i].reflection = stoi(value);
-                break;
             }
         }
     }
@@ -1215,7 +1321,13 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
                     string(SDL_GetBasePath()) + "Texture/" + p[i].name + "/nz.png",
                 };
                 for(int t = 0;t < 6;t++){
-                    p[i].texture[t] = IMG_Load(eachPath[t].c_str());
+//                    p[i].texture[t] = IMG_Load(eachPath[t].c_str());
+                    SDL_Surface *temp = IMG_Load(eachPath[t].c_str());
+
+                    if(temp){
+                        p[i].texture[t] = SDL_ConvertSurface(temp, SDL_PIXELFORMAT_RGBA32);
+                        SDL_DestroySurface(temp);
+                    }
                 }
                 p[i].hasTexture = true;
             }
@@ -1231,7 +1343,13 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
                         string(SDL_GetBasePath()) + "Texture/" + p[i].name + "/nz.png",
                     };
                     for(int t = 0;t < 6;t++){
-                        p[i].texture[t] = IMG_Load(eachPath[t].c_str());
+//                        p[i].texture[t] = IMG_Load(eachPath[t].c_str());
+                        SDL_Surface *temp = IMG_Load(eachPath[t].c_str());
+
+                        if(temp){
+                            p[i].texture[t] = SDL_ConvertSurface(temp, SDL_PIXELFORMAT_RGBA32);
+                            SDL_DestroySurface(temp);
+                        }
                     }
                     p[i].hasTexture = true;
                 }
@@ -1253,7 +1371,6 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
             for(int i = 0;i < p.size();i++){
                 if(p[i].name == value){
                     p[i].w_velocity = stod(rv);
-                    break;
                 }
             }
         }
@@ -1266,7 +1383,6 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
         for(int i = 0;i < p.size();i++){
             if(p[i].name == value){
                 p[i].T = stod(rv);
-                break;
             }
         }
     }
@@ -1278,7 +1394,6 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
         for(int i = 0;i < p.size();i++){
             if(p[i].name == value){
                 p[i].inclination = stod(rv);
-                break;
             }
         }
     }
@@ -1311,6 +1426,27 @@ void execute(vector<particle>& p,string command,bool& pause,bool& roche,bool& de
             }
             ss.background.hasTexture = true;
         }
+    }
+    if(n=="gle"){
+        string value;
+        ssin>>value;
+        if(value=="")ss.lowGravityLensEffect = !ss.lowGravityLensEffect;
+        else if(value == "maxcount"){
+            string rv;
+            ssin>>rv;
+            ss.GLEleastFindCount = stoi(rv);
+        }
+        else if(value == "ang"){
+            string rv;
+            ssin>>rv;
+            ss.leastEffectiveAngular = stod(rv);
+        }
+    }
+    if(n=="collision"){
+        string value;
+        ssin>>value;
+        if(value == "")ss.Collision = !ss.Collision;
+        else ss.Collisionk = stod(value);
     }
     if(isNumber(n)==false)return;
     
@@ -2122,25 +2258,7 @@ RTXV RTXAngularCalcM(RTXV v, RTXV O, RTXV P, double radius, double VLength){
     M.OM = OM;
     return M;
 }
-double VectorDotMul(RTXV A, RTXV B){
-    return A.x * B.x + A.y * B.y + A.z * B.z;
-}
-double VectorLength(RTXV A){
-    return sqrt(A.x * A.x + A.y * A.y + A.z * A.z);
-}
-RTXV VectorUnit(RTXV A){
-    double abs = VectorLength(A);
-    RTXV Result = {
-        A.x / abs, A.y / abs, A.z / abs
-    };
-    return Result;
-}
-RTXV VectorMul(RTXV A, double k){
-    return {A.x * k, A.y * k, A.z * k};
-}
-RTXV VectorPlus(RTXV A, RTXV B){
-    return {A.x + B.x, A.y + B.y, A.z + B.z};
-}
+
 RTXV RTXVectorCalcM(RTXV v, RTXV O, RTXV P, double radius, double VLength){
     /*
      Formula:
@@ -2157,30 +2275,57 @@ RTXV RTXVectorCalcM(RTXV v, RTXV O, RTXV P, double radius, double VLength){
         return {0,0,0,false};
     }
     
-    RTXV OM = VectorMul(vUnit, OE - sqrt(delta));
+    double t = OE - sqrt(delta);
+    if(t <= 0) t = OE + sqrt(delta);
+    if(t <= 0) return {0,0,0,false};
+    
+    RTXV OM = VectorMul(vUnit, t);
     M = VectorPlus(OM, O);
-    M.OM = OE - sqrt(delta);
+    M.OM = t;
     return M;
 }
-void RTXBVHAABB(const vector<particle> &parti, BVHNode &currentBVH, RTXV &C1, RTXV &C2, RTXV *Delta = {}){
+RTXV RTXGLEVectorCalcM(RTXV v, RTXV O, RTXV P, double radius, double VLength){
+    /*
+     Formula:
+     OE = OP * v / |v|
+     OM = v/|v| * (OE - sqrt(r^2 - (OP^2 - OE^2)))
+     */
+    RTXV M;
+    RTXV vUnit = VectorUnit(v);
+    RTXV OP = {P.x-O.x, P.y-O.y, P.z-O.z};
+    double OE = VectorDotMul(OP, vUnit);
+    RTXV EP = VectorPlus(OP, VectorMul(vUnit, -OE));
+    double delta = radius * radius - VectorDotMul(EP, EP);
+    if(delta < 0 || OE <= 0){
+        return {0,0,0,false};
+    }
+    
+    RTXV OM = VectorMul(vUnit, OE);
+    M = VectorPlus(OM, O);
+    M.OM = OE;
+    return M;
+}
+void RTXBVHAABB(const vector<particle> &parti, BVHNode &currentBVH, RTXV &C1, RTXV &C2, bool GLECalc = false, RTXV *Delta = {}){
     C1 = {
-        parti[currentBVH.indices[0]].x - parti[currentBVH.indices[0]].radius,
-        parti[currentBVH.indices[0]].y - parti[currentBVH.indices[0]].radius,
-        parti[currentBVH.indices[0]].z - parti[currentBVH.indices[0]].radius
+        parti[currentBVH.indices[0]].x - ((!GLECalc) ? parti[currentBVH.indices[0]].radius : parti[currentBVH.indices[0]].GLEradiusLens()),
+        parti[currentBVH.indices[0]].y - ((!GLECalc) ? parti[currentBVH.indices[0]].radius : parti[currentBVH.indices[0]].GLEradiusLens()),
+        parti[currentBVH.indices[0]].z - ((!GLECalc) ? parti[currentBVH.indices[0]].radius : parti[currentBVH.indices[0]].GLEradiusLens())
     };
     C2 = {
-        parti[currentBVH.indices[0]].x + parti[currentBVH.indices[0]].radius,
-        parti[currentBVH.indices[0]].y + parti[currentBVH.indices[0]].radius,
-        parti[currentBVH.indices[0]].z + parti[currentBVH.indices[0]].radius
+        parti[currentBVH.indices[0]].x + ((!GLECalc) ? parti[currentBVH.indices[0]].radius : parti[currentBVH.indices[0]].GLEradiusLens()),
+        parti[currentBVH.indices[0]].y + ((!GLECalc) ? parti[currentBVH.indices[0]].radius : parti[currentBVH.indices[0]].GLEradiusLens()),
+        parti[currentBVH.indices[0]].z + ((!GLECalc) ? parti[currentBVH.indices[0]].radius : parti[currentBVH.indices[0]].GLEradiusLens())
     };
     for(int i = 1;i < currentBVH.indices.size();i++){
         long p = currentBVH.indices[i];
-        C1.x = (C1.x < parti[p].x - parti[p].radius)? C1.x : parti[p].x - parti[p].radius;
-        C1.y = (C1.y < parti[p].y - parti[p].radius)? C1.y : parti[p].y - parti[p].radius;
-        C1.z = (C1.z < parti[p].z - parti[p].radius)? C1.z : parti[p].z - parti[p].radius;
-        C2.x = (C2.x > parti[p].x + parti[p].radius)? C2.x : parti[p].x + parti[p].radius;
-        C2.y = (C2.y > parti[p].y + parti[p].radius)? C2.y : parti[p].y + parti[p].radius;
-        C2.z = (C2.z > parti[p].z + parti[p].radius)? C2.z : parti[p].z + parti[p].radius;
+        double r = GLECalc ? parti[p].GLEradiusLens() : parti[p].radius;
+        C1.x = min(C1.x, parti[p].x - r);
+        C1.y = min(C1.y, parti[p].y - r);
+        C1.z = min(C1.z, parti[p].z - r);
+
+        C2.x = max(C2.x, parti[p].x + r);
+        C2.y = max(C2.y, parti[p].y + r);
+        C2.z = max(C2.z, parti[p].z + r);
     }
     if(Delta){
         *Delta = {
@@ -2190,9 +2335,9 @@ void RTXBVHAABB(const vector<particle> &parti, BVHNode &currentBVH, RTXV &C1, RT
         };
     }
 }
-void RTXBVHSplit(BVHNode &mainBVH,BVHNode &leftBVH, BVHNode &rightBVH, const vector<particle> &parti){
+void RTXBVHSplit(BVHNode &mainBVH,BVHNode &leftBVH, BVHNode &rightBVH, const vector<particle> &parti, vector<BVHNode> &BVHCollector, bool GLECalc = false){
     RTXV delta;
-    RTXBVHAABB(parti, mainBVH, mainBVH.C1, mainBVH.C2, &delta);
+    RTXBVHAABB(parti, mainBVH, mainBVH.C1, mainBVH.C2, GLECalc, &delta);
     RTXV C1 = mainBVH.C1, C2 = mainBVH.C2;
     
     double maximum = max(max(delta.x,delta.y), delta.z);
@@ -2247,9 +2392,9 @@ void RTXBVHSplit(BVHNode &mainBVH,BVHNode &leftBVH, BVHNode &rightBVH, const vec
 
     
     if(!leftBVH.indices.empty() && !rightBVH.indices.empty()){
-        RTXBVHAABB(parti, leftBVH, leftBVH.C1, leftBVH.C2);
+        RTXBVHAABB(parti, leftBVH, leftBVH.C1, leftBVH.C2, GLECalc);
         mainBVH.left = BVHCollector.size();
-        RTXBVHAABB(parti, rightBVH, rightBVH.C1, rightBVH.C2);
+        RTXBVHAABB(parti, rightBVH, rightBVH.C1, rightBVH.C2, GLECalc);
         mainBVH.right = BVHCollector.size() + 1;
         if(BVHCollector.empty()){
             mainBVH.left = 1;
@@ -2264,9 +2409,9 @@ void RTXBVHSplit(BVHNode &mainBVH,BVHNode &leftBVH, BVHNode &rightBVH, const vec
     }
 }
 
-void RTXBVH(BVHNode &mainBVH, const vector<particle> &parti){
+void RTXBVH(BVHNode &mainBVH, const vector<particle> &parti, vector<BVHNode> &BVHCollector, bool GLECalc = false){
     BVHNode leftBVH, rightBVH;
-    RTXBVHSplit(mainBVH, leftBVH, rightBVH, parti);
+    RTXBVHSplit(mainBVH, leftBVH, rightBVH, parti, BVHCollector, GLECalc);
     if(mainBVH.left == -1 && mainBVH.right == -1){
         return ;
     }
@@ -2275,9 +2420,9 @@ void RTXBVH(BVHNode &mainBVH, const vector<particle> &parti){
     int R = mainBVH.right;
     
     if(leftBVH.indices.size() > 7){
-        RTXBVH(leftBVH, parti);
+        RTXBVH(leftBVH, parti, BVHCollector, GLECalc);
     }if(rightBVH.indices.size() > 7){
-        RTXBVH(rightBVH, parti);
+        RTXBVH(rightBVH, parti, BVHCollector, GLECalc);
     }
     
     BVHCollector[L] = leftBVH;
@@ -2331,7 +2476,7 @@ bool RTXBVHRayAABB(const BVHNode &nextBVH, const RTXV &vector, const RTXV &camer
     
     return intersect;
 }
-void RTXBVHRay(vector<long> &indexa, const BVHNode &rBVH, const RTXV &vector, const RTXV &camera){
+void RTXBVHRay(vector<long> &indexa, const BVHNode &rBVH, const RTXV &vector, const RTXV &camera, ::vector<BVHNode> &BVHCollector){
     if(rBVH.left == -1 && rBVH.right == -1){
         for(int i = 0;i < rBVH.indices.size();i++){
             indexa.push_back(rBVH.indices[i]);
@@ -2340,12 +2485,12 @@ void RTXBVHRay(vector<long> &indexa, const BVHNode &rBVH, const RTXV &vector, co
     }
     if(rBVH.left != -1){
         if(RTXBVHRayAABB(BVHCollector[rBVH.left], vector, camera)){
-            RTXBVHRay(indexa, BVHCollector[rBVH.left], vector, camera);
+            RTXBVHRay(indexa, BVHCollector[rBVH.left], vector, camera, BVHCollector);
         }
     }
     if(rBVH.right != -1){
         if(RTXBVHRayAABB(BVHCollector[rBVH.right], vector, camera)){
-            RTXBVHRay(indexa, BVHCollector[rBVH.right], vector, camera);
+            RTXBVHRay(indexa, BVHCollector[rBVH.right], vector, camera, BVHCollector);
         }
     }
     return ;
@@ -2372,9 +2517,9 @@ void StellarHaloDetect(const vector<particle> &parti, const vector<int> &suns, c
             double q = STLength / parti[p].radius;
             I = 1.5 - 0.5 * q * q;
         }
-        R = (Uint8)clamp(parti[p].c1 * I, 0.0, 255.0);
-        G = (Uint8)clamp(parti[p].c2 * I, 0.0, 255.0);
-        B = (Uint8)clamp(parti[p].c3 * I, 0.0, 255.0);
+        R = (Uint8)clamp(R + parti[p].c1 * I, 0.0, 255.0);
+        G = (Uint8)clamp(G + parti[p].c2 * I, 0.0, 255.0);
+        B = (Uint8)clamp(B + parti[p].c3 * I, 0.0, 255.0);
     }
 }
 void getTextureByCube(const particle &planet, const RTXV &vector, int &c1, int &c2, int &c3, int &c4){
@@ -2469,6 +2614,34 @@ void getTextureByCube(const particle &planet, const RTXV &vector, int &c1, int &
         c4 = pixels[p + 3];
     }
 }
+void RTXIntersect(const vector<particle> &parti, vector<BVHNode> &Collector, const RTXV V, const RTXV O, RTXV &M, double &nearestOM, long &nearestPlanet, bool GLECalc = false, const vector<long>* passedLens = nullptr){
+    nearestOM = INFINITY;
+    nearestPlanet = -1;
+    if(Collector.empty())return;
+    
+    vector<long> index;
+    RTXBVHRay(index, Collector[0], V, O, Collector);
+    double VLength = VectorLength(V);
+    for(int n = 0;n < index.size();n++){
+        long p = index[n];
+        if(GLECalc && passedLens && find(passedLens->begin(), passedLens->end(), p) != passedLens->end())continue;
+        
+        double r = (GLECalc) ? parti[p].GLEradiusLens() : parti[p].radius;
+        RTXV Mcandi = (GLECalc) ?
+                            RTXGLEVectorCalcM(V, O, {parti[p].x, parti[p].y, parti[p].z}, r, VLength)
+                            :
+                            RTXVectorCalcM(V, O, {parti[p].x, parti[p].y, parti[p].z}, r, VLength);
+        if(Mcandi.intersect == false){
+            continue;
+        }else{
+            if(Mcandi.OM > 0 && Mcandi.OM < nearestOM){
+                nearestOM = Mcandi.OM;
+                nearestPlanet = p;
+                M = Mcandi;
+            }
+        }
+    }
+}
 void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector<particle> &parti, vector<int> suns){
     int rtxheight = height;
     int rtxwidth = width;
@@ -2493,11 +2666,18 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
     
     /* Construct BVH */
     BVHNode mainBVH;
+    BVHNode mainGLEBVH;
     BVHCollector.clear();
+    GLEBVHCollector.clear();
     for(int p = 0;p < parti.size();p++){
         mainBVH.indices.push_back(p);
+        if(ss.lowGravityLensEffect){
+            mainGLEBVH.indices.push_back(p);
+        }
     }
-    RTXBVH(mainBVH, parti);
+    RTXBVH(mainBVH, parti, BVHCollector);
+    if(ss.lowGravityLensEffect)RTXBVH(mainGLEBVH, parti, GLEBVHCollector, true);
+    
     
     double SSAOI = 0.10;
     /* Ray out */
@@ -2512,37 +2692,52 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
     #pragma omp parallel for
     for(int i = rtxheight - 1;i >= 0;i--){
         for(int j = 0;j < rtxwidth;j++){
-            /* Execute BVH */
-            vector<long> index;
-            RTXBVHRay(index, BVHCollector[0], RTXVector[i][j], {cam.x, cam.y, cam.z});
+            RTXV O = {cam.x, cam.y, cam.z};
+            RTXV V = RTXVector[i][j];
             
             double nearestOM = INFINITY;
             long nearestPlanet = -1;
             RTXV M;
-            for(int n = 0;n < index.size();n++){
-                long p = index[n];
-                /* Angle detect whether intersect*/
-                /* Angular Method */
-                RTXV Mcandi = RTXVectorCalcM(RTXVector[i][j], {cam.x, cam.y, cam.z}, {parti[p].x, parti[p].y, parti[p].z}, parti[p].radius, RTXVectorLength[i][j]);
-                if(Mcandi.intersect == false){
-                    continue;
-                }else{
-                    if(Mcandi.OM > 0 && Mcandi.OM < nearestOM){
-                        nearestOM = Mcandi.OM;
-                        nearestPlanet = p;
-                        M = Mcandi;
-                    }
+            
+            vector<long> passedLens;
+            for(int g = 0;g < ((ss.GLEleastFindCount)?ss.GLEleastFindCount:1);g++){
+                /* Execute GLE BVH */
+                double GLEnearestOM = INFINITY;
+                long GLEnearestPlanet = -1;
+                RTXV GLEM;
+                if(ss.lowGravityLensEffect)RTXIntersect(parti, GLEBVHCollector, V, O, GLEM, GLEnearestOM, GLEnearestPlanet, true, &passedLens);
+                /* Execute BVH */
+                
+                RTXIntersect(parti, BVHCollector, V, O, M, nearestOM, nearestPlanet);
+                
+                if(nearestOM <= GLEnearestOM){
+                    break;
+                }else if(nearestOM > GLEnearestOM && ss.lowGravityLensEffect){
+                    long p = GLEnearestPlanet;
+                    RTXV B = {
+                        parti[p].x - GLEM.x,
+                        parti[p].y - GLEM.y,
+                        parti[p].z - GLEM.z
+                    };
+                    double b2 = VectorDotMul(B, B);
+                    double k = 4 * G * parti[p].mass / (c * c * b2);
+
+                    V = VectorUnit(VectorPlus(VectorUnit(V), VectorMul(B, k)));
+                    O = GLEM;
+                    
+                    passedLens.push_back(GLEnearestPlanet);
                 }
-                /* Vector Method */
             }
+            
+            
             auto it = find(suns.begin(), suns.end(), nearestPlanet);
             if(nearestPlanet == -1 || it != suns.end()){
                 int R = 0, G = 0, B = 0, A = 0;
                 if(ss.hasbackground && nearestPlanet == -1){
-                    getTextureByCube(ss.background, RTXVector[i][j], R, G, B, A);
+                    getTextureByCube(ss.background, V, R, G, B, A);
                 }
                 Uint8 Rh = 0, Gh = 0, Bh = 0;
-                StellarHaloDetect(parti, suns, RTXVector[i][j], {cam.x, cam.y, cam.z}, Rh, Gh, Bh);
+                StellarHaloDetect(parti, suns, V, O, Rh, Gh, Bh);
                 Rbuf[i][j] = min(255, R + Rh);
                 Gbuf[i][j] = min(255, G + Gh);
                 Bbuf[i][j] = min(255, B + Bh);
@@ -2556,9 +2751,7 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
                              pow(parti[suns[0]].z - parti[nearestPlanet].z, 2)
                              );
             RTXV Nps = {(parti[suns[0]].x - parti[nearestPlanet].x)/PS, (parti[suns[0]].y - parti[nearestPlanet].y)/PS, (parti[suns[0]].z - parti[nearestPlanet].z)/PS};
-            double I = max(
-                           (Npm.x * Nps.x + Npm.y * Nps.y + Npm.z * Nps.z) * (1 - SSAOI) + SSAOI
-                           , 0.0);
+            double I = max(VectorDotMul(Npm, Nps), 0.0) * (1 - SSAOI) + SSAOI;
             
             /* Shadow Calc */
             double MSLength = sqrt(
@@ -2571,7 +2764,7 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
             
             /* Execute Shadow BVH */
             vector<long> shadow_index;
-            RTXBVHRay(shadow_index, BVHCollector[0], MS, M);
+            RTXBVHRay(shadow_index, BVHCollector[0], MS, M, BVHCollector);
             for(int n = 0;n < shadow_index.size();n++){
                 long p = shadow_index[n];
                 if(p == nearestPlanet || p == suns[0])continue;
@@ -2606,7 +2799,7 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
                 vector<RTXV> Mr(RTXReflect);
                 Mr[0] = M;
                 vector<RTXV> DirectVector(RTXReflect);
-                DirectVector[0] = RTXVector[i][j];
+                DirectVector[0] = V;
                 vector<vector<long>> indexr(RTXReflect-1);
                 vector<particle> PreP(RTXReflect);
                 PreP[0] = parti[nearestPlanet];
@@ -2621,7 +2814,7 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
                     RTXV ReflectVector = VectorUnit(VectorPlus(DirectVector[r-1], VectorMul(N, VectorDotMul(DirectVector[r-1], N) * (-2))));
 
                     DirectVector[r] = ReflectVector;
-                    RTXBVHRay(indexr[r - 1], BVHCollector[0], ReflectVector, Mr[r - 1]);
+                    RTXBVHRay(indexr[r - 1], BVHCollector[0], ReflectVector, Mr[r - 1], BVHCollector);
                     
                     double nearestOMRef = INFINITY;
                     long nearestPlanetRef = -1;
@@ -2680,7 +2873,7 @@ void RTXRender(SDL_Renderer* ren, const vector<projection> &planet, const vector
                     
                     /* Execute Shadow BVH */
                     vector<long> shadow_indexRef;
-                    RTXBVHRay(shadow_indexRef, BVHCollector[0], MSRef, Mr[r]);
+                    RTXBVHRay(shadow_indexRef, BVHCollector[0], MSRef, Mr[r], BVHCollector);
                     for(int n = 0;n < shadow_indexRef.size();n++){
                         long p = shadow_indexRef[n];
                         if(p == nearestPlanetRef || p == suns[0])continue;
@@ -2789,6 +2982,9 @@ struct rtx_metal_projection{
     float w_velocity = 2 * M_PI / 86400;
     float rotation = 0;
     float inclination = 0;
+    
+    float GLERadius;
+    float GLEFactorK;
 };
 struct metalcamera{
     float x,y,z;
@@ -2809,15 +3005,22 @@ void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const v
         rtxheight *= ss.SSAA_multi;
         rtxwidth *= ss.SSAA_multi;
     }
-    /* Initial BVH */
+    /* Initial BVH & GLEBVH*/
     BVHNode mainBVH;
+    BVHNode mainGLEBVH;
     BVHCollector.clear();
+    GLEBVHCollector.clear();
     for(int p = 0;p < parti.size();p++){
         mainBVH.indices.push_back(p);
+        if(ss.lowGravityLensEffect){
+            mainGLEBVH.indices.push_back(p);
+        }
     }
-    RTXBVH(mainBVH, parti);
+    RTXBVH(mainBVH, parti, BVHCollector);
+    if(ss.lowGravityLensEffect)RTXBVH(mainGLEBVH, parti, GLEBVHCollector, true);
     
     vector<metalBVHNode> metalBVHCollector(BVHCollector.size());
+    vector<metalBVHNode> metalGLEBVHCollector(GLEBVHCollector.size());
     for(int i = 0;i < BVHCollector.size();i++){
         int size = BVHCollector[i].indices.size();
         int maxcollector = min(size, 7);
@@ -2837,6 +3040,29 @@ void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const v
         metalBVHCollector[i].count = leaf ? size : 0;
         for(int j = 0;j < maxcollector;j++){
             metalBVHCollector[i].indices[j] = BVHCollector[i].indices[j];
+        }
+    }
+    if(ss.lowGravityLensEffect){
+        for(int i = 0;i < GLEBVHCollector.size();i++){
+            int size = GLEBVHCollector[i].indices.size();
+            int maxcollector = min(size, 7);
+            metalGLEBVHCollector[i].C1 = {
+                float(GLEBVHCollector[i].C1.x - cam.x),
+                float(GLEBVHCollector[i].C1.y - cam.y),
+                float(GLEBVHCollector[i].C1.z - cam.z)
+            };
+            metalGLEBVHCollector[i].C2 = {
+                float(GLEBVHCollector[i].C2.x - cam.x),
+                float(GLEBVHCollector[i].C2.y - cam.y),
+                float(GLEBVHCollector[i].C2.z - cam.z)
+            };
+            metalGLEBVHCollector[i].left = GLEBVHCollector[i].left;
+            metalGLEBVHCollector[i].right = GLEBVHCollector[i].right;
+            bool leaf = GLEBVHCollector[i].left == -1 && GLEBVHCollector[i].right == -1;
+            metalGLEBVHCollector[i].count = leaf ? size : 0;
+            for(int j = 0;j < maxcollector;j++){
+                metalGLEBVHCollector[i].indices[j] = GLEBVHCollector[i].indices[j];
+            }
         }
     }
 
@@ -2892,7 +3118,8 @@ void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const v
     for(long i = 0;i < parti.size();i++){
         rtx_parti[i] = {    float(parti[i].x - cam.x), float(parti[i].y - cam.y), float(parti[i].z - cam.z),
                             parti[i].c1, parti[i].c2, parti[i].c3, parti[i].c4,
-                            float(parti[i].radius), (float)parti[i].reflection, (float)parti[i].w_velocity, (float)parti[i].rotation, (float)parti[i].inclination
+                            float(parti[i].radius), (float)parti[i].reflection, (float)parti[i].w_velocity, (float)parti[i].rotation, (float)parti[i].inclination, (float)parti[i].GLEradiusLens(),
+                                (float)(4 * G * parti[i].mass / (c * c))
                         };
     }
     metalcamera MetalCam = {
@@ -2927,7 +3154,8 @@ void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const v
     sky.inclination = ss.background.inclination;
     
     id<MTLBuffer> RTXVectorLengthBuf = [device newBufferWithBytes:flat_RTXVectorLength.data() length:flat_RTXVectorLength.size()*sizeof(float) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> sunsBuf = [device newBufferWithBytes:suns.data() length:suns.size()*sizeof(int) options:MTLResourceStorageModeShared];
+    int dummySun = 0;
+    id<MTLBuffer> sunsBuf = [device newBufferWithBytes:(suns.empty() ? &dummySun : suns.data()) length:max(size_t(1), suns.size()) * sizeof(int) options:MTLResourceStorageModeShared];
     id<MTLBuffer> partiBuf = [device newBufferWithBytes:rtx_parti length:sizeof(rtx_parti) options:MTLResourceStorageModeShared];
     id<MTLBuffer> cameraBuf = [device newBufferWithBytes:&MetalCam length:sizeof(MetalCam) options:MTLResourceStorageModeShared];
     id<MTLBuffer> metalBVHCollectorBuf = [device newBufferWithBytes:metalBVHCollector.data() length:metalBVHCollector.size()*sizeof(metalBVHNode) options:MTLResourceStorageModeShared];
@@ -2971,6 +3199,8 @@ void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const v
         skyTextureBuf = [device newBufferWithBytes:skyTexture.data() length:skyTexture.size()*sizeof(Uint8) options:MTLResourceStorageModeShared];
         ss.backgroundChanged = false;
     }
+    if(metalGLEBVHCollector.size() == 0)metalGLEBVHCollector.push_back({});
+    id<MTLBuffer> metalGLEBVHCollectorBuf = [device newBufferWithBytes:metalGLEBVHCollector.data() length:metalGLEBVHCollector.size()*sizeof(metalBVHNode) options:MTLResourceStorageModeShared];
 
     id<MTLBuffer> RBuf = [device newBufferWithLength:Sample.size()*sizeof(Uint8) options:MTLResourceStorageModeShared];
     id<MTLBuffer> GBuf = [device newBufferWithLength:Sample.size()*sizeof(Uint8) options:MTLResourceStorageModeShared];
@@ -3000,9 +3230,14 @@ void RTXRenderMetal(SDL_Renderer* ren, const vector<projection> &planet, const v
     [RTXPathEnc setBuffer:skyTextureBuf offset:0 atIndex:15];
     [RTXPathEnc setBytes:&skyS length:sizeof(skyS) atIndex:16];
     [RTXPathEnc setBytes:&sky length:sizeof(sky) atIndex:17];
-    [RTXPathEnc setBuffer:RBuf offset:0 atIndex:18];
-    [RTXPathEnc setBuffer:GBuf offset:0 atIndex:19];
-    [RTXPathEnc setBuffer:BBuf offset:0 atIndex:20];
+    [RTXPathEnc setBuffer:metalGLEBVHCollectorBuf offset:0 atIndex:18];
+    int metalGLEBVHCollectorSize = metalGLEBVHCollector.size();
+    [RTXPathEnc setBytes:&metalGLEBVHCollectorSize length:sizeof(metalGLEBVHCollectorSize) atIndex:19];
+    [RTXPathEnc setBytes:&ss.lowGravityLensEffect length:sizeof(ss.lowGravityLensEffect) atIndex:20];
+    [RTXPathEnc setBytes:&ss.GLEleastFindCount length:sizeof(ss.GLEleastFindCount) atIndex:21];
+    [RTXPathEnc setBuffer:RBuf offset:0 atIndex:22];
+    [RTXPathEnc setBuffer:GBuf offset:0 atIndex:23];
+    [RTXPathEnc setBuffer:BBuf offset:0 atIndex:24];
     
     NSUInteger threadGroupSize2 = MIN(sqrt(RTXPathPSO.maxTotalThreadsPerThreadgroup), sqrt(rtxwidth * rtxheight));
     MTLSize groupSize2 = MTLSizeMake(threadGroupSize2, threadGroupSize2, 1);
