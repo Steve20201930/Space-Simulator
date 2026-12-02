@@ -263,6 +263,9 @@ g++ -O3 -std=c++17 main.cpp -o gravity_sim -lSDL3 -lm -fopenmp
 
 ## These are some test data simple
 ```bash
+Test BlackHole for Gravity Lens Effect
+BlackHole ~ ~ ~ 0 0 0 0 0 0 1.9885e31 29533 0 0 0 255 0
+
 StarA  -80   0    0   -0.9   0   0   500   6   255 200 50 255
 StarB   80   0    0    0.9   0   0   500   6    50 200 255 255
 StarC    0 120   -1.2  0     0   0   500   6   255  80  80 255
